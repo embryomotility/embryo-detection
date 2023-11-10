@@ -9,7 +9,8 @@
 """
 
 import os
-
+from natsort import natsorted
+import glob
 from pycsvparser import read,write
 
 
@@ -31,5 +32,24 @@ def train_image_and_label(cfg):
 @_image_and_label
 def test_image_and_label(cfg):
     return cfg.TEST_PATH,cfg.TEST_LABELS
+
+def _image_and_image(func):
+    def inner(cfg):
+        img_x,img_y = func(cfg)
+        
+        s_img_x = natsorted([f for f in glob.iglob(f'{img_x}/*')])
+        s_img_y = natsorted([f for f in glob.iglob(f'{img_y}/*')])
+        
+        return s_img_x,s_img_y
+
+    return inner
+
+@_image_and_image
+def train_image_and_image(cfg):
+    return cfg.TRAIN_PATH_X,cfg.TRAIN_PATH_Y
+
+@_image_and_image
+def test_image_and_image(cfg):
+    return cfg.TEST_PATH_X,cfg.TEST_PATH_Y
 
 
