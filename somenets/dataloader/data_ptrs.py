@@ -19,9 +19,9 @@ def _image_and_label(func):
         img_path,label_path = func(cfg)
         imgs = []
         labels = []
-        for (k,v) in read.into_list(label_path,multi_dim=True):
-            imgs.append(os.path.join(img_path,k))
-            labels.append(float(v))
+        for row in read.into_list(label_path,multi_dim=True):
+            imgs.append(os.path.join(img_path,row[0]))
+            labels.append(float(row[cfg.LABEL_INDEX))
         return imgs,labels
     return inner
 
