@@ -21,7 +21,7 @@ def _image_and_label(func):
         labels = []
         for row in read.into_list(label_path,multi_dim=True):
             imgs.append(os.path.join(img_path,row[0]))
-            labels.append(float(row[cfg.LABEL_INDEX))
+            labels.append(float(row[cfg.LABEL_INDEX]))
         return imgs,labels
     return inner
 
