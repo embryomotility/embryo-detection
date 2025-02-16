@@ -11,7 +11,17 @@
 import os
 from natsort import natsorted
 import glob
-from pycsvparser import read,write
+#from pycsvparser import read,write
+
+class DPtrPath:
+    def __init__(self,dir_path):
+        self.data = natsorted([f for f in glob.iglob(f"{dir_path}/*")])
+    
+    def __getitem__(self,idx):
+        return self.data[idx]
+    
+    def __len__(self):
+        return len(self.data)
 
 
 def _image_and_label(func):
