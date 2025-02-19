@@ -7,6 +7,7 @@
 @email: "cabrittin"+ <at>+ "gmail"+ "."+ "com"
 @date: 2019-12-05              
 """
+
 from configparser import ConfigParser,ExtendedInterpolation
 
 def load(ini:str) -> ConfigParser:
@@ -32,3 +33,31 @@ def model_path(cfg:ConfigParser) -> str:
 def num_classes(cfg:ConfigParser) -> int:
     return cfg.getint('description','num_classes')
 
+def type_conversion(cfg:ConfigParser) -> dict:
+    _cfg = {}  
+    for k,v in cfg.items():
+        _cfg[k] = v 
+        if is_int(v):
+            _cfg[k] = int(v)
+        elif is_float(v):
+            _cfg[k] = float(v)
+        elif is_bool(v):
+            _cfg[k] = eval(v)
+    return _cfg
+
+def is_int(element: any) -> bool:
+    try:
+        int(element)
+        return True
+    except ValueError:
+        return False
+
+def is_float(element: any) -> bool:
+    try:
+        float(element)
+        return True
+    except ValueError:
+        return False
+
+def is_bool(element: any) -> bool:
+    return (element in ['True','False'])
