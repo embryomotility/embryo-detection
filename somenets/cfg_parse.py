@@ -27,8 +27,11 @@ def test_x(cfg:ConfigParser) -> str:
 def test_y(cfg:ConfigParser) -> str:
     return cfg['structure']['test_y']
 
-def model_path(cfg:ConfigParser) -> str:
-    return cfg['archive']['model']
+def model_path(cfg:ConfigParser, weights_only=True) -> str:
+    if weights_only: 
+        return cfg['archive']['model']
+    else:
+        return cfg['archive']['model_all']
 
 def num_classes(cfg:ConfigParser) -> int:
     return cfg.getint('description','num_classes')
