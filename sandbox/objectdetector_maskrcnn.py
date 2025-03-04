@@ -50,7 +50,10 @@ class ImageDataset(torch.utils.data.Dataset):
         ydat = np.load(self.y_ptr[idx])
         boxes = ydat['roi']
         mask = torch.from_numpy(ydat['mask'])
-
+        
+        labels = torch.ones((boxes.shape[0],), dtype=torch.int64)
+        if 'label' in ydat: labels = torch.as_tensor(ydat['label'], dtype=torch.int64) 
+        
         # instances are encoded as different colors
         obj_ids = torch.unique(mask)
         # first id is the background, so remove it
@@ -63,7 +66,6 @@ class ImageDataset(torch.utils.data.Dataset):
         boxes = torch.as_tensor(boxes, dtype=torch.float32)
         area = (boxes[:, 3] - boxes[:, 1]) * (boxes[:, 2] - boxes[:, 0])    
         iscrowd = torch.zeros((boxes.shape[0],), dtype=torch.int64)
-        labels = torch.ones((boxes.shape[0],), dtype=torch.int64)
         #image_id = torch.tensor([idx])
         
         img = tv_tensors.Image(img)
