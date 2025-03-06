@@ -33,6 +33,10 @@ def model_path(cfg:ConfigParser, weights_only=True) -> str:
     else:
         return cfg['archive']['model_all']
 
+def pretrained_model_path(cfg:ConfigParser) -> str:
+    return cfg['archive']['pretrained_model']
+
+
 def num_classes(cfg:ConfigParser) -> int:
     return cfg.getint('description','num_classes')
 
