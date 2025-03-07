@@ -66,6 +66,7 @@ class ImageDataset(torch.utils.data.Dataset):
         boxes = torch.as_tensor(boxes, dtype=torch.float32)
         area = (boxes[:, 3] - boxes[:, 1]) * (boxes[:, 2] - boxes[:, 0])    
         iscrowd = torch.zeros((boxes.shape[0],), dtype=torch.int64)
+        #labels = torch.zeros((boxes.shape[0],), dtype=torch.int64)
         #image_id = torch.tensor([idx])
         
         img = tv_tensors.Image(img)
