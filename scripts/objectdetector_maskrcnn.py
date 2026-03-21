@@ -30,11 +30,11 @@ from detection.engine import train_one_epoch,evaluate
 from torchvision import tv_tensors
 from torchvision.transforms.v2 import functional as F
 
-from somenets import cfg_parse
-from somenets.dataloader.data_ptrs import DPtrPath
+from embryo_detection import cfg_parse
+from embryo_detection.dataloader.data_ptrs import DPtrPath
 
 ## Modify as needed
-from somenets.pretrained import mask_faster_rcnn as pretrained_model 
+from embryo_detection.pretrained import mask_faster_rcnn as pretrained_model
 
 class ImageDataset(torch.utils.data.Dataset):
     def __init__(self,x_ptr:DPtrPath,y_ptr:DPtrPath,transforms=None):
