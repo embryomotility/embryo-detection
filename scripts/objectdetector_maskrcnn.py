@@ -26,7 +26,7 @@ import torch.nn as nn
 #from torchvision import transforms as T
 from torchvision.transforms import v2 as T
 import torchvision
-from detection.engine import train_one_epoch,evaluate
+from embryo_detection._training.engine import train_one_epoch,evaluate
 from torchvision import tv_tensors
 from torchvision.transforms.v2 import functional as F
 
@@ -157,11 +157,13 @@ def train(args):
     print(f'Saved model to {cfg_parse.model_path(cfg)}')
 
 def viz(args):
-    cfg = u_cfg(args.ini)
-    dptr = ImageDataset(DPtr(u_train_x(cfg)),DPtr(u_train_y(cfg)))
-    img,boxes = dptr[25]
+    cfg = cfg_parse.load(args.ini)
+    print(cfg_parse.train_x(cfg))
+    dptr = ImageDataset(DPtrPath(cfg_parse.train_x(cfg)),DPtrPath(cfg_parse.train_y(cfg)))
+    img,target = dptr[0]
+    boxes = target["boxes"]
     fig,ax = plt.subplots(1,1)
-    ax.imshow(img,cmap='gray')
+    ax.imshow(np.squeeze(img),cmap='gray')
     for i in range(len(boxes)):
         box = boxes[i,:]
         x, y, width, height  = box[0], box[1], abs(box[2]-box[0]), abs(box[3]-box[1])
