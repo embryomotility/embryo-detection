@@ -42,7 +42,7 @@ def _trim_detections(
         masks: np.ndarray,
         roi_x: int,
         roi_y: int) -> tuple[np.ndarray, np.ndarray]:
-    """Trim each detection to a fixed (roi_x, roi_y) window from the box's upper-left corner.
+    """Trim each detection to a fixed (roi_x, roi_y) window centered on the box center.
 
     Parameters
     ----------
@@ -58,9 +58,9 @@ def _trim_detections(
     Returns
     -------
     trimmed_boxes : np.ndarray, shape (N, 4)
-        Boxes with x2/y2 set to x1+roi_x, y1+roi_y.  If the window would
-        extend past the image boundary the origin is shifted back so the
-        full ROI stays inside the image.
+        Boxes centered on the detection center with dimensions (roi_x, roi_y).
+        If the window would extend past the image boundary it is shifted to
+        maintain the full (roi_x, roi_y) dimensions.
     trimmed_masks : np.ndarray, shape (N, roi_y, roi_x)
         Masks cropped to the ROI region for each detection.
     """
@@ -68,14 +68,24 @@ def _trim_detections(
     trimmed_masks = []
     h, w = masks.shape[1], masks.shape[2]
     for box, mask in zip(boxes, masks):
-        x1, y1 = int(round(box[0])), int(round(box[1]))
-        x2, y2 = x1 + roi_x, y1 + roi_y
-        if x2 > w:
-            x1 = w - roi_x
+        cx = int(round((box[0] + box[2]) / 2))
+        cy = int(round((box[1] + box[3]) / 2))
+        x1 = cx - roi_x // 2
+        x2 = x1 + roi_x
+        y1 = cy - roi_y // 2
+        y2 = y1 + roi_y
+        if x1 < 0:
+            x1 = 0
+            x2 = roi_x
+        elif x2 > w:
             x2 = w
-        if y2 > h:
-            y1 = h - roi_y
+            x1 = w - roi_x
+        if y1 < 0:
+            y1 = 0
+            y2 = roi_y
+        elif y2 > h:
             y2 = h
+            y1 = h - roi_y
         trimmed_boxes.append([x1, y1, x2, y2])
         trimmed_masks.append(mask[y1:y2, x1:x2].copy())
     return np.array(trimmed_boxes, dtype=boxes.dtype), np.array(trimmed_masks, dtype=masks.dtype)
