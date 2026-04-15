@@ -11,6 +11,7 @@ import os
 from configparser import ConfigParser,ExtendedInterpolation
 import argparse
 from inspect import getmembers,isfunction
+from typing import Optional
 import numpy as np
 import time
 from tqdm import tqdm
@@ -43,32 +44,36 @@ class ImageDataset(torch.utils.data.Dataset):
         self.transforms = transforms
     
     def __getitem__(self, idx):
-        #img = np.stack([np.load(self.x_ptr[idx])]*3,axis=-1)
-        img = np.load(self.x_ptr[idx])
-        #img = torch.as_tensor(np.load(self.x_ptr[idx]),dtype=torch.uint8)
-        #img = torch.as_tensor(img,dtype=torch.uint8)
+        raw = np.load(self.x_ptr[idx])  # (H, W) uint8
+        # Model expects (C, H, W); replicate grayscale to 3 channels
+        img = np.stack([raw, raw, raw], axis=0)  # (3, H, W)
         ydat = np.load(self.y_ptr[idx])
         boxes = ydat['roi']
         mask = torch.from_numpy(ydat['mask'])
-        
-        labels = torch.ones((boxes.shape[0],), dtype=torch.int64)
-        if 'label' in ydat: labels = torch.as_tensor(ydat['label'], dtype=torch.int64) 
-        
-        # instances are encoded as different colors
-        obj_ids = torch.unique(mask)
-        # first id is the background, so remove it
-        obj_ids = obj_ids[1:]
-        num_objs = len(obj_ids)
-         
-        masks = (mask == obj_ids[:,None, None]).to(dtype=torch.uint8)
 
-        if boxes.shape[0] == 0: boxes = np.array([[0,0,0,0]])
+        labels = torch.ones((boxes.shape[0],), dtype=torch.int64)
+        if 'label' in ydat: labels = torch.as_tensor(ydat['label'], dtype=torch.int64)
+
+        # Build per-instance masks using expected IDs (1..N) aligned with boxes/labels.
+        # Using unique() would drop IDs overwritten by later instances in the map.
+        N = boxes.shape[0]
+        instance_ids = torch.arange(1, N + 1)
+        masks = (mask == instance_ids[:, None, None]).to(dtype=torch.uint8)
+
+        if boxes.shape[0] == 0: boxes = np.array([[0,0,1,1]])
         boxes = torch.as_tensor(boxes, dtype=torch.float32)
-        area = (boxes[:, 3] - boxes[:, 1]) * (boxes[:, 2] - boxes[:, 0])    
+        # Filter out degenerate boxes (zero width or height) to avoid NaN losses
+        keep = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+        boxes = boxes[keep]
+        labels = labels[keep]
+        masks = masks[keep]
+        if boxes.shape[0] == 0:
+            boxes = torch.tensor([[0, 0, 1, 1]], dtype=torch.float32)
+            labels = torch.ones((1,), dtype=torch.int64)
+            masks = torch.zeros((1, mask.shape[0], mask.shape[1]), dtype=torch.uint8)
+        area = (boxes[:, 3] - boxes[:, 1]) * (boxes[:, 2] - boxes[:, 0])
         iscrowd = torch.zeros((boxes.shape[0],), dtype=torch.int64)
-        #labels = torch.zeros((boxes.shape[0],), dtype=torch.int64)
-        #image_id = torch.tensor([idx])
-        
+
         img = tv_tensors.Image(img)
 
         image_id = idx
@@ -89,35 +94,103 @@ class ImageDataset(torch.utils.data.Dataset):
     def __len__(self):
         return len(self.x_ptr)
 
-def get_transform():
+def get_train_transform(use_augmentation: bool = True) -> T.Compose:
+    """Build the augmentation pipeline for training.
+
+    Applies photometric distortion and random horizontal flip when
+    use_augmentation is True. Both transforms are appropriate for
+    80x80 bright-field microscopy ROIs: photometric distortion models
+    session-to-session Kohler illumination drift, and horizontal flip
+    is valid because C. elegans L1s have no L-R biological asymmetry.
+
+    Args:
+        use_augmentation: When False, returns only the mandatory dtype
+            pipeline (same as get_test_transform).
+
+    Returns:
+        A composed transform pipeline for training samples.
+    """
     transforms = []
+    if use_augmentation:
+        transforms.append(T.RandomPhotometricDistort(p=0.5))
+        transforms.append(T.RandomHorizontalFlip(p=0.5))
     transforms.append(T.ToDtype(torch.float, scale=True))
     transforms.append(T.ToPureTensor())
     return T.Compose(transforms)
 
+
+def get_test_transform() -> T.Compose:
+    """Build the minimal deterministic pipeline for test/validation.
+
+    No augmentation is applied so COCO mAP numbers are stable and
+    reproducible across checkpoints.
+
+    Returns:
+        A composed transform pipeline for test/validation samples.
+    """
+    return T.Compose([
+        T.ToDtype(torch.float, scale=True),
+        T.ToPureTensor(),
+    ])
+
 def collate_fn(batch):
     return tuple(zip(*batch))
 
+
+def save_checkpoint(
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    lr_scheduler: torch.optim.lr_scheduler._LRScheduler,
+    epoch: int,
+    path: str,
+    scaler: Optional[torch.cuda.amp.GradScaler] = None,
+) -> None:
+    """Save a full training snapshot to disk.
+
+    Persists model weights, optimizer state, scheduler state, and the
+    current epoch index so training can resume without losing momentum
+    or learning-rate schedule progress.  When using mixed precision,
+    the GradScaler state is also saved.
+
+    Args:
+        model: The Mask R-CNN model being trained.
+        optimizer: The SGD optimizer.
+        lr_scheduler: The StepLR (or similar) learning-rate scheduler.
+        epoch: Zero-based index of the epoch that just completed.
+        path: Destination file path for the checkpoint (.pth).
+        scaler: Optional GradScaler; included in the checkpoint when provided.
+    """
+    checkpoint: dict = {
+        'epoch': epoch,
+        'model_state_dict': model.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict(),
+        'scheduler_state_dict': lr_scheduler.state_dict(),
+    }
+    if scaler is not None:
+        checkpoint['scaler_state_dict'] = scaler.state_dict()
+    torch.save(checkpoint, path)
+    print(f'Checkpoint saved to {path} (epoch {epoch})')
+
 def train(args):
-    cfg = cfg_parse.load(args.ini) 
-    
-    transform = get_transform()
-     
+    cfg = cfg_parse.load(args.ini)
+
+    transform      = get_train_transform(use_augmentation=args.augment)
+    transform_test = get_test_transform()
 
     dataset = ImageDataset(DPtrPath(cfg_parse.train_x(cfg)),
                            DPtrPath(cfg_parse.train_y(cfg)),
                            transforms=transform)
-    
+
     dataset_test = ImageDataset(DPtrPath(cfg_parse.test_x(cfg)),
                                 DPtrPath(cfg_parse.test_y(cfg)),
-                                transforms=transform)
+                                transforms=transform_test)
 
     num_classes = cfg_parse.num_classes(cfg)
     model = pretrained_model(num_classes)
- 
+
     ## Mostly boiler plate code beyond here ##
 
-    dl = torch.utils.data.DataLoader(dataset, 
+    dl = torch.utils.data.DataLoader(dataset,
                                      batch_size=args.batch_size,
                                      shuffle=True,
                                      num_workers=args.num_workers,
@@ -128,31 +201,53 @@ def train(args):
                                           shuffle=False,
                                           num_workers=args.num_workers,
                                           collate_fn=collate_fn)
-    
+
     device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
     print("We use the following device: ", device)
     model.to(device)
 
     # construct an optimizer
     params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.SGD(params, lr=0.005,
+    optimizer = torch.optim.SGD(params, lr=args.lr,
                                 momentum=0.9, weight_decay=0.0005)
 
-    # and a learning rate scheduler which decreases the learning rate by
-    # 10x every 3 epochs
+    # gradient clipping via pre-step hook (requires PyTorch >= 2.0)
+    if args.grad_clip > 0.0:
+        params_to_clip = params
+        if hasattr(optimizer, 'register_step_pre_hook'):
+            optimizer.register_step_pre_hook(
+                lambda opt, _: torch.nn.utils.clip_grad_norm_(params_to_clip, args.grad_clip)
+            )
+        else:
+            print('Warning: gradient clipping requires PyTorch >= 2.0; skipping.')
+
+    # learning rate scheduler: decrease LR by args.lr_gamma every args.lr_step_size epochs
     lr_scheduler = torch.optim.lr_scheduler.StepLR(optimizer,
-                                                   step_size=3,
-                                                   gamma=0.1)
+                                                   step_size=args.lr_step_size,
+                                                   gamma=args.lr_gamma)
+
+    # mixed precision scaler (GPU only; engine.py already handles autocast/scaler logic)
+    scaler: Optional[torch.cuda.amp.GradScaler] = None
+    if args.mixed_precision and torch.cuda.is_available():
+        scaler = torch.cuda.amp.GradScaler()
+        print('Mixed precision training enabled.')
+
     num_epochs = args.num_epochs
-    
+
     for epoch in range(num_epochs):
         # training for one epoch
-        train_one_epoch(model, optimizer, dl, device, epoch, print_freq=10)
+        train_one_epoch(model, optimizer, dl, device, epoch, print_freq=10, scaler=scaler)
         # update the learning rate
         lr_scheduler.step()
         # evaluate on the test dataset
         evaluate(model, dl_test, device=device)
-    
+
+        # periodic checkpoint
+        if args.checkpoint_interval > 0 and (epoch + 1) % args.checkpoint_interval == 0:
+            base = os.path.splitext(cfg_parse.model_path(cfg))[0]
+            save_checkpoint(model, optimizer, lr_scheduler, epoch,
+                            f'{base}_epoch{epoch:03d}.pth', scaler)
+
     torch.save(model.state_dict(), cfg_parse.model_path(cfg))
     print(f'Saved model to {cfg_parse.model_path(cfg)}')
 
@@ -160,7 +255,9 @@ def viz(args):
     cfg = cfg_parse.load(args.ini)
     print(cfg_parse.train_x(cfg))
     dptr = ImageDataset(DPtrPath(cfg_parse.train_x(cfg)),DPtrPath(cfg_parse.train_y(cfg)))
-    img,target = dptr[0]
+    idx = np.random.randint(len(dptr))
+    print(f'Showing sample {idx}/{len(dptr)-1}: {dptr.x_ptr[idx]}')
+    img,target = dptr[idx]
     boxes = target["boxes"]
     fig,ax = plt.subplots(1,1)
     ax.imshow(np.squeeze(img),cmap='gray')
@@ -196,36 +293,95 @@ if __name__=="__main__":
                         required = False,
                         default = -1,
                         type = int,
-                        help = "GPU number" 
+                        help = "GPU number"
                         )
-    
+
     parser.add_argument('--batch_size',
                         action = 'store',
                         dest= 'batch_size',
                         required = False,
                         default = 5,
                         type = int,
-                        help = "Batch size for training" 
+                        help = "Batch size for training"
                         )
-    
+
     parser.add_argument('-n','--num_workers',
                         action = 'store',
                         dest= 'num_workers',
                         required = False,
                         default = 4,
                         type = int,
-                        help = "Number of cpu workers for training" 
+                        help = "Number of cpu workers for training"
                         )
-    
+
     parser.add_argument('-e','--num_epochs',
                         action = 'store',
                         dest= 'num_epochs',
                         required = False,
                         default = 5,
                         type = int,
-                        help = "Number of training epochs" 
+                        help = "Number of training epochs"
                         )
-    
+
+    parser.add_argument('--lr',
+                        action = 'store',
+                        dest = 'lr',
+                        required = False,
+                        default = 0.005,
+                        type = float,
+                        help = "Initial learning rate for SGD optimizer"
+                        )
+
+    parser.add_argument('--lr_step_size',
+                        action = 'store',
+                        dest = 'lr_step_size',
+                        required = False,
+                        default = 3,
+                        type = int,
+                        help = "Decay LR every N epochs (StepLR step_size)"
+                        )
+
+    parser.add_argument('--lr_gamma',
+                        action = 'store',
+                        dest = 'lr_gamma',
+                        required = False,
+                        default = 0.1,
+                        type = float,
+                        help = "LR decay multiplier at each step (StepLR gamma)"
+                        )
+
+    parser.add_argument('--augment',
+                        action = 'store_true',
+                        dest = 'augment',
+                        default = False,
+                        help = "Enable training augmentation (photometric distort + random horizontal flip)"
+                        )
+
+    parser.add_argument('--mixed_precision',
+                        action = 'store_true',
+                        dest = 'mixed_precision',
+                        default = False,
+                        help = "Enable AMP mixed-precision training with GradScaler (GPU only)"
+                        )
+
+    parser.add_argument('--checkpoint_interval',
+                        action = 'store',
+                        dest = 'checkpoint_interval',
+                        required = False,
+                        default = 0,
+                        type = int,
+                        help = "Save a full training checkpoint every N epochs (0 = disabled)"
+                        )
+
+    parser.add_argument('--grad_clip',
+                        action = 'store',
+                        dest = 'grad_clip',
+                        required = False,
+                        default = 0.0,
+                        type = float,
+                        help = "Max gradient norm for clipping (0.0 = disabled; recommended: 10.0)"
+                        )
+
     args = parser.parse_args()
     eval(args.mode + '(args)')
 
